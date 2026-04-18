@@ -17,14 +17,32 @@ type Value struct {
 
 type Store struct {
 	mu  sync.RWMutex
-	data map[string]Value
+	kv map[string]Value
+}
+
+func (s *Store) Set(key, value string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.kv[key] = Value{data: value}
+}
+
+func (s *Store) Get(key string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	value, exists := s.kv[key]
+	if !exists {
+		return "", false
+	}
+	return value.data, true
 }
 
 func NewStore() *Store {
 	return &Store{
-		data: make(map[string]Value),
+		kv: make(map[string]Value),
 	}
 }
+
+var globalStore = NewStore()
 
 func main() {
 	listener, err := net.Listen("tcp", "0.0.0.0:6379")
@@ -32,20 +50,17 @@ func main() {
 		fmt.Println("Failed to bind to port 6379")
 		os.Exit(1)
 	}
-
-	store := NewStore()
-
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			fmt.Println("Error accepting connection:", err.Error())
 			continue
 		}
-		go handleConnection(conn, store)
+		go handleConnection(conn)
 	}
 }
 
-func handleConnection(conn net.Conn, store *Store) {
+func handleConnection(conn net.Conn) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
 
@@ -124,7 +139,7 @@ func readLine(reader *bufio.Reader) (string, error) {
 	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
 }
 
-func handleCommand(args []string, store *Store) []byte {
+func handleCommand(args []string) []byte {
 	switch strings.ToUpper(args[0]) {
 	case "PING":
 		return []byte("+PONG\r\n")
@@ -137,21 +152,17 @@ func handleCommand(args []string, store *Store) []byte {
 		if len(args) < 3 {
 			return []byte("-ERR wrong number of arguments for 'set'\r\n")
 		}
-		store.mu.Lock()
-		store.data[args[1]] = Value{data: args[2]}
-		store.mu.Unlock()
+		globalStore.Set(args[1], args[2])
 		return []byte("+OK\r\n")
 	case "GET":
 		if len(args) < 2 {
 			return []byte("-ERR wrong number of arguments for 'get'\r\n")
 		}
-		store.mu.RLock()
-		value, exists := store.data[args[1]]
-		store.mu.RUnlock()
+		value, exists := globalStore.Get(args[1])
 		if !exists {
 			return []byte("$-1\r\n") // RESP null bulk string
 		}
-		return []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(value.data), value.data))
+		return []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(value), value))
 	default:
 		return []byte(fmt.Sprintf("-ERR unknown command '%s'\r\n", args[0]))
 	}
