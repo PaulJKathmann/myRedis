@@ -29,9 +29,12 @@ func main() {
 			fmt.Println("Error accepting connection: ", err.Error())
 			os.Exit(1)
 		}
-
+		connections = append(connections, conn)
+		go handleConnection(conn)
 	}
+}
 
+func handleConnection(conn net.Conn) {
 	// set up buffer and read from conn into it:
 	buf := make([]byte, 1024)
 	for {
@@ -43,5 +46,4 @@ func main() {
 			conn.Write([]byte("+PONG\r\n"))
 		}
 	}
-
 }
