@@ -73,7 +73,13 @@ func handleCommand(args []string) []byte {
 			if _, err := strconv.Atoi(args[4]); err != nil {
 				return []byte("-ERR invalid expire time\r\n")
 			}
-			
+			multiplier := 1
+			if strings.ToUpper(args[3]) == "EX" {
+				// EX means seconds, convert to milliseconds
+				multiplier = 1000
+			}
+			expiryTimeMillis, _ := strconv.Atoi(args[4])
+			globalStore.SetWithExpiration(args[1], args[2], expiryTimeMillis*multiplier)
 		default:
 				return []byte("-ERR wrong number of arguments for 'set'\r\n")
 		}
