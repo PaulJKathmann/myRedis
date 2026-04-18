@@ -8,7 +8,23 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+type Value struct {
+	data string
+}
+
+type Store struct {
+	mu  sync.RWMutex
+	data map[string]Value
+}
+
+func NewStore() *Store {
+	return &Store{
+		data: make(map[string]Value),
+	}
+}
 
 func main() {
 	listener, err := net.Listen("tcp", "0.0.0.0:6379")
@@ -17,17 +33,19 @@ func main() {
 		os.Exit(1)
 	}
 
+	store := NewStore()
+
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			fmt.Println("Error accepting connection:", err.Error())
 			continue
 		}
-		go handleConnection(conn)
+		go handleConnection(conn, store)
 	}
 }
 
-func handleConnection(conn net.Conn) {
+func handleConnection(conn net.Conn, store *Store) {
 	defer conn.Close()
 	reader := bufio.NewReader(conn)
 
@@ -106,7 +124,7 @@ func readLine(reader *bufio.Reader) (string, error) {
 	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
 }
 
-func handleCommand(args []string) []byte {
+func handleCommand(args []string, store *Store) []byte {
 	switch strings.ToUpper(args[0]) {
 	case "PING":
 		return []byte("+PONG\r\n")
@@ -115,6 +133,25 @@ func handleCommand(args []string) []byte {
 			return []byte("-ERR wrong number of arguments for 'echo'\r\n")
 		}
 		return []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(args[1]), args[1]))
+	case "SET":
+		if len(args) < 3 {
+			return []byte("-ERR wrong number of arguments for 'set'\r\n")
+		}
+		store.mu.Lock()
+		store.data[args[1]] = Value{data: args[2]}
+		store.mu.Unlock()
+		return []byte("+OK\r\n")
+	case "GET":
+		if len(args) < 2 {
+			return []byte("-ERR wrong number of arguments for 'get'\r\n")
+		}
+		store.mu.RLock()
+		value, exists := store.data[args[1]]
+		store.mu.RUnlock()
+		if !exists {
+			return []byte("$-1\r\n") // RESP null bulk string
+		}
+		return []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(value.data), value.data))
 	default:
 		return []byte(fmt.Sprintf("-ERR unknown command '%s'\r\n", args[0]))
 	}
