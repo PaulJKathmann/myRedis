@@ -50,6 +50,30 @@ func handleConnection(conn net.Conn) {
 	}
 }
 
+func handleSet(args []string) []byte {
+	switch len(args) {
+	case 3:
+		globalStore.Set(args[1], args[2])
+	case 5:
+		flag := strings.ToUpper(args[3])
+		if flag != "EX" && flag != "PX" {
+			return []byte("-ERR syntax error\r\n")
+		}
+		n, err := strconv.Atoi(args[4])
+		if err != nil {
+			return []byte("-ERR invalid expire time\r\n")
+		}
+		ttlMs := n
+		if flag == "EX" {
+			ttlMs = n * 1000
+		}
+		globalStore.SetWithExpiration(args[1], args[2], ttlMs)
+	default:
+		return []byte("-ERR wrong number of arguments for 'set'\r\n")
+	}
+	return []byte("+OK\r\n")
+}
+
 func handleCommand(args []string) []byte {
 	switch strings.ToUpper(args[0]) {
 	case "PING":
@@ -60,31 +84,7 @@ func handleCommand(args []string) []byte {
 		}
 		return []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(args[1]), args[1]))
 	case "SET":
-		argCount := len(args)
-		switch argCount {
-		case 3:
-			// SET key value
-			globalStore.Set(args[1], args[2])
-		case 5:
-			// SET key value EX seconds
-			if strings.ToUpper(args[3]) != "EX" && strings.ToUpper(args[3]) != "PX" {
-				return []byte("-ERR syntax error\r\n")
-			}
-			if _, err := strconv.Atoi(args[4]); err != nil {
-				return []byte("-ERR invalid expire time\r\n")
-			}
-			multiplier := 1
-			if strings.ToUpper(args[3]) == "EX" {
-				// EX means seconds, convert to milliseconds
-				multiplier = 1000
-			}
-			expiryTimeMillis, _ := strconv.Atoi(args[4])
-			globalStore.SetWithExpiration(args[1], args[2], expiryTimeMillis*multiplier)
-		default:
-				return []byte("-ERR wrong number of arguments for 'set'\r\n")
-		}
-		
-		return []byte("+OK\r\n")
+		return handleSet(args)
 	case "GET":
 		if len(args) < 2 {
 			return []byte("-ERR wrong number of arguments for 'get'\r\n")
