@@ -8,39 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 )
-
-type Value struct {
-	data string
-}
-
-type Store struct {
-	mu  sync.RWMutex
-	kv map[string]Value
-}
-
-func (s *Store) Set(key, value string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.kv[key] = Value{data: value}
-}
-
-func (s *Store) Get(key string) (string, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	value, exists := s.kv[key]
-	if !exists {
-		return "", false
-	}
-	return value.data, true
-}
-
-func NewStore() *Store {
-	return &Store{
-		kv: make(map[string]Value),
-	}
-}
 
 var globalStore = NewStore()
 
@@ -82,63 +50,6 @@ func handleConnection(conn net.Conn) {
 	}
 }
 
-// parseRESP reads one RESP array of bulk strings from the reader.
-func parseRESP(reader *bufio.Reader) ([]string, error) {
-	line, err := readLine(reader)
-	if err != nil {
-		return nil, err
-	}
-	if len(line) == 0 || line[0] != '*' {
-		return nil, fmt.Errorf("expected array, got %q", line)
-	}
-	count, err := strconv.Atoi(line[1:])
-	if err != nil {
-		return nil, fmt.Errorf("invalid array count: %w", err)
-	}
-
-	args := make([]string, count)
-	for i := 0; i < count; i++ {
-		s, err := readBulkString(reader)
-		if err != nil {
-			return nil, err
-		}
-		args[i] = s
-	}
-	return args, nil
-}
-
-func readBulkString(reader *bufio.Reader) (string, error) {
-	line, err := readLine(reader)
-	if err != nil {
-		return "", err
-	}
-	if len(line) == 0 || line[0] != '$' {
-		return "", fmt.Errorf("expected bulk string, got %q", line)
-	}
-	length, err := strconv.Atoi(line[1:])
-	if err != nil {
-		return "", fmt.Errorf("invalid bulk length: %w", err)
-	}
-
-	buf := make([]byte, length)
-	if _, err := io.ReadFull(reader, buf); err != nil {
-		return "", err
-	}
-	// consume trailing \r\n after the payload
-	if _, err := readLine(reader); err != nil {
-		return "", err
-	}
-	return string(buf), nil
-}
-
-func readLine(reader *bufio.Reader) (string, error) {
-	line, err := reader.ReadString('\n')
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
-}
-
 func handleCommand(args []string) []byte {
 	switch strings.ToUpper(args[0]) {
 	case "PING":
@@ -149,10 +60,24 @@ func handleCommand(args []string) []byte {
 		}
 		return []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(args[1]), args[1]))
 	case "SET":
-		if len(args) < 3 {
-			return []byte("-ERR wrong number of arguments for 'set'\r\n")
+		argCount := len(args)
+		switch argCount {
+		case 3:
+			// SET key value
+			globalStore.Set(args[1], args[2])
+		case 5:
+			// SET key value EX seconds
+			if strings.ToUpper(args[3]) != "EX" && strings.ToUpper(args[3]) != "PX" {
+				return []byte("-ERR syntax error\r\n")
+			}
+			if _, err := strconv.Atoi(args[4]); err != nil {
+				return []byte("-ERR invalid expire time\r\n")
+			}
+			
+		default:
+				return []byte("-ERR wrong number of arguments for 'set'\r\n")
 		}
-		globalStore.Set(args[1], args[2])
+		
 		return []byte("+OK\r\n")
 	case "GET":
 		if len(args) < 2 {
