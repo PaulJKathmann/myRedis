@@ -1,49 +1,121 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 )
 
-// Ensures gofmt doesn't remove the "net" and "os" imports in stage 1 (feel free to remove this!)
-var _ = net.Listen
-var _ = os.Exit
-
 func main() {
-	// You can use print statements as follows for debugging, they'll be visible when running tests.
-	fmt.Println("Logs from your program will appear here!")
-
-	//Uncomment the code below to pass the first stage
-
 	listener, err := net.Listen("tcp", "0.0.0.0:6379")
 	if err != nil {
 		fmt.Println("Failed to bind to port 6379")
 		os.Exit(1)
 	}
-	var connections []net.Conn
+
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
-			fmt.Println("Error accepting connection: ", err.Error())
-			os.Exit(1)
+			fmt.Println("Error accepting connection:", err.Error())
+			continue
 		}
-		connections = append(connections, conn)
 		go handleConnection(conn)
 	}
 }
 
 func handleConnection(conn net.Conn) {
-	// set up buffer and read from conn into it:
-	buf := make([]byte, 1024)
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+
 	for {
-		_, err := conn.Read(buf)
+		args, err := parseRESP(reader)
 		if err != nil {
-			break
+			if err != io.EOF {
+				fmt.Println("parse error:", err)
+			}
+			return
 		}
-		if strings.Contains(string(buf), "PING") {
-			conn.Write([]byte("+PONG\r\n"))
+		if len(args) == 0 {
+			continue
 		}
+		if _, err := conn.Write(handleCommand(args)); err != nil {
+			fmt.Println("write error:", err)
+			return
+		}
+	}
+}
+
+// parseRESP reads one RESP array of bulk strings from the reader.
+func parseRESP(reader *bufio.Reader) ([]string, error) {
+	line, err := readLine(reader)
+	if err != nil {
+		return nil, err
+	}
+	if len(line) == 0 || line[0] != '*' {
+		return nil, fmt.Errorf("expected array, got %q", line)
+	}
+	count, err := strconv.Atoi(line[1:])
+	if err != nil {
+		return nil, fmt.Errorf("invalid array count: %w", err)
+	}
+
+	args := make([]string, count)
+	for i := 0; i < count; i++ {
+		s, err := readBulkString(reader)
+		if err != nil {
+			return nil, err
+		}
+		args[i] = s
+	}
+	return args, nil
+}
+
+func readBulkString(reader *bufio.Reader) (string, error) {
+	line, err := readLine(reader)
+	if err != nil {
+		return "", err
+	}
+	if len(line) == 0 || line[0] != '$' {
+		return "", fmt.Errorf("expected bulk string, got %q", line)
+	}
+	length, err := strconv.Atoi(line[1:])
+	if err != nil {
+		return "", fmt.Errorf("invalid bulk length: %w", err)
+	}
+
+	buf := make([]byte, length)
+	if _, err := io.ReadFull(reader, buf); err != nil {
+		return "", err
+	}
+	// consume trailing \r\n after the payload
+	if _, err := readLine(reader); err != nil {
+		return "", err
+	}
+	return string(buf), nil
+}
+
+func readLine(reader *bufio.Reader) (string, error) {
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
+}
+
+func handleCommand(args []string) []byte {
+	switch strings.ToUpper(args[0]) {
+	case "PING":
+		return []byte("+PONG\r\n")
+	case "ECHO":
+		if len(args) < 2 {
+			return []byte("-ERR wrong number of arguments for 'echo'\r\n")
+		}
+		return []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(args[1]), args[1]))
+	default:
+		return []byte(fmt.Sprintf("-ERR unknown command '%s'\r\n", args[0]))
 	}
 }
