@@ -29,8 +29,12 @@ func main() {
 	}
 	// set up buffer and read from conn into it:
 	buf := make([]byte, 1024)
-	conn.Read(buf)
-	if strings.Contains(string(buf), "PING") {
-		conn.Write([]byte("+PONG\r\n"))
+	for {
+		conn.Read(buf)
+		if strings.Contains(string(buf), "PING") {
+			conn.Write([]byte("+PONG\r\n"))
+		}
+
 	}
+
 }
